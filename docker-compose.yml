@@ -20,6 +20,7 @@ services:
     volumes:
       - artery_data:/app/data
       - artery_artifacts:/app/training
+      - artery_uploads:/app/data/uploads
       - type: bind
         source: ./training/test.py
         target: /app/training/test.py
@@ -38,20 +39,6 @@ services:
       - type: bind
         source: ./training/classifier_learning_curves.json
         target: /app/training/classifier_learning_curves.json
-      - type: bind
-        source: ./backend/artery_ai.db
-        target: /app/data/artery_ai.db
-      - type: bind
-        source: ./backend/storage/uploads
-        target: /app/data/uploads
-      - type: bind
-        source: ./arcade (1)/arcade
-        target: /app/arcade (1)/arcade
-        read_only: true
-      - type: bind
-        source: ./dataset/CADICA
-        target: /app/dataset/CADICA
-        read_only: true
     read_only: true
     tmpfs:
       - /tmp:size=64m,noexec,nosuid
@@ -107,6 +94,7 @@ services:
 volumes:
   artery_data:
   artery_artifacts:
+  artery_uploads:
 
 networks:
   artery_net:
