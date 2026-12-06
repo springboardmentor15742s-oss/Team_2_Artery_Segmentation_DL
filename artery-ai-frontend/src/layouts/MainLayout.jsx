@@ -33,6 +33,16 @@ const ROUTE_TITLES = {
   '/patient-home': 'Patient Home',
   '/notifications': 'Clinical Notifications',
   '/profile': 'User Profile & Settings',
+  '/advanced-imaging': 'Advanced Imaging',
+  '/visualization-3d': '3D Vessel Visualization',
+  '/qca': 'Quantitative Coronary Analysis',
+  '/imaging-comparison': 'Multi-View Comparison',
+  '/treatment-comparison': 'Examination Comparison',
+  '/explainability': 'AI Explainability & Uncertainty',
+  '/clinical-decision-support': 'Clinical Decision Support',
+  '/patient-timeline': 'Patient Health Timeline',
+  '/dicom-pacs': 'DICOM & PACS Readiness',
+  '/model-monitoring': 'Model & System Monitoring',
 };
 
 export default function MainLayout() {
@@ -65,7 +75,7 @@ export default function MainLayout() {
   }, [location.pathname]);
 
   if (!isAuthenticated()) return <Navigate to="/login" replace state={{ from: location.pathname }} />;
-  if (user?.role?.toLowerCase() === 'patient' && !['/dashboard','/patient-home','/doctors','/appointments','/messages','/profile','/notifications','/patient-medical-reports','/patient-history'].includes(location.pathname)) {
+  if (user?.role?.toLowerCase() === 'patient' && !['/dashboard','/patient-home','/doctors','/appointments','/messages','/profile','/notifications','/patient-medical-reports','/patient-history','/patient-timeline'].includes(location.pathname)) {
     return <Navigate to="/patient-home" replace />;
   }
 

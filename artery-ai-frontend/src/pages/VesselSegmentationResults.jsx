@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, ChevronLeft, ChevronRight, Image as ImageIcon, RefreshCw } from 'lucide-react';
+import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { AlertTriangle, ChevronLeft, ChevronRight, Image as ImageIcon, RefreshCw, Box } from 'lucide-react';
+const Segmentation3DScene = lazy(() => import('../components/Segmentation3DScene'));
 import { getSegmentationGallery } from '../services/api';
 
 const PAGE_SIZE = 6;
@@ -23,6 +24,8 @@ export default function VesselSegmentationResults() {
   const [offset, setOffset] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [show3D, setShow3D] = useState(false);
+  const [mode, setMode] = useState('overlay');
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -55,7 +58,9 @@ export default function VesselSegmentationResults() {
       <span className="rounded-full bg-slate-100 px-2.5 py-1">Showing {first}–{last} of {total} eligible cases</span>
       <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-emerald-800">TP · green</span><span className="rounded-full bg-rose-50 px-2.5 py-1 text-rose-800">FP · red</span><span className="rounded-full bg-sky-50 px-2.5 py-1 text-sky-800">FN · blue</span>
       <span className="text-slate-500">Dice and IoU are calculated against each reference mask.</span>
+      <button type="button" onClick={() => setShow3D(value => !value)} className={`ml-auto inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold ${show3D ? 'bg-indigo-700 text-white' : 'border border-indigo-200 bg-indigo-50 text-indigo-800'}`}><Box size={14}/>{show3D ? 'Hide 3D view' : 'Show 3D vessel view'}</button>
     </section>
+    {show3D && <section className="rounded-xl border border-indigo-200 bg-slate-950 p-4 shadow-sm sm:p-5"><div className="mb-3 flex flex-wrap items-start justify-between gap-3"><div><p className="text-[10px] font-bold uppercase tracking-[.16em] text-indigo-300">Interactive 3D research view</p><h2 className="mt-1 text-lg font-bold text-white">Extruded vessel-mask voxels</h2><p className="mt-1 max-w-3xl text-xs leading-relaxed text-slate-300">This viewer extrudes supplied 2D scans and masks for interactive inspection. Depth is illustrative only, not measured 3D anatomy or a diagnostic reconstruction. Drag to rotate; scroll to zoom. Use Reset view or Save PNG inside the canvas.</p></div><select aria-label="3D segmentation display mode" value={mode} onChange={event => setMode(event.target.value)} className="rounded-lg border border-slate-600 bg-slate-900 px-3 py-2 text-xs text-white"><option value="overlay">TP green · FP red · FN blue</option><option value="prediction">Prediction surface</option></select></div><div className="mb-2 flex flex-wrap gap-3 text-[10px] text-slate-200"><span><i className="mr-1 inline-block h-2.5 w-2.5 rounded-full bg-green-500"/>TP · prediction and reference</span><span><i className="mr-1 inline-block h-2.5 w-2.5 rounded-full bg-red-500"/>FP · prediction only</span><span><i className="mr-1 inline-block h-2.5 w-2.5 rounded-full bg-blue-500"/>FN · reference only</span></div>{samples[0] ? <><Suspense fallback={<p className="grid h-[min(68vh,620px)] min-h-[360px] place-items-center rounded-xl border border-slate-700 bg-[#07111f] text-sm text-slate-300">Loading interactive 3D renderer…</p>}><Segmentation3DScene sample={samples[0]} mode={mode}/></Suspense><p className="mt-2 text-[10px] text-slate-400">Preview sample {samples[0].caseId} · {samples[0].split} split · Dice {Number(samples[0].metrics?.dice).toFixed(3)} · IoU {Number(samples[0].metrics?.iou).toFixed(3)}. Gallery split and page selection control the preview sample.</p></> : <p className="rounded border border-dashed border-slate-600 p-6 text-center text-sm text-slate-300">{loading ? 'Loading segmentation sample for 3D preview…' : error || 'No eligible image-mask pair is available for a 3D preview.'}</p>}</section>}
 
     <div className="flex items-center justify-between gap-3">
       <p className="text-xs text-slate-500">Each page runs the trained segmentation model on its dataset cases.</p>

@@ -40,6 +40,14 @@ import FeatureSettings from '../pages/FeatureSettings';
 import TestingVerification from '../pages/TestingVerification';
 import CaseReview from '../pages/CaseReview';
 import PatientHistory from '../pages/PatientHistory';
+import AdvancedImaging from '../pages/AdvancedImaging';
+import QcaWorkbench from '../pages/QcaWorkbench';
+import ImagingComparison from '../pages/ImagingComparison';
+import Explainability from '../pages/Explainability';
+import ClinicalDecisionSupport from '../pages/ClinicalDecisionSupport';
+import PatientTimeline from '../pages/PatientTimeline';
+import DicomPacs from '../pages/DicomPacs';
+import ModelMonitoring from '../pages/ModelMonitoring';
 
 export default function AppRoutes() {
   return (
@@ -76,6 +84,16 @@ export default function AppRoutes() {
         <Route path="/reports" element={<Reports />} />
         <Route path="/training" element={<Training />} />
         <Route path="/model-comparison" element={<ModelComparison />} />
+        <Route path="/advanced-imaging" element={<AdvancedImaging />} />
+        <Route path="/visualization-3d" element={<VesselSegmentationResults />} />
+        <Route path="/qca" element={<QcaWorkbench />} />
+        <Route path="/imaging-comparison" element={<ImagingComparison />} />
+        <Route path="/treatment-comparison" element={<ImagingComparison />} />
+        <Route path="/explainability" element={<Explainability />} />
+        <Route path="/clinical-decision-support" element={<ClinicalDecisionSupport />} />
+        <Route path="/patient-timeline" element={<PatientTimeline />} />
+        <Route path="/dicom-pacs" element={<DicomPacs />} />
+        <Route path="/model-monitoring" element={<ModelMonitoring />} />
         <Route path="/stenosis-leaderboard" element={<StenosisLeaderboard />} />
         <Route path="/segmentation-results" element={<VesselSegmentationResults />} />
         <Route path="/model-registry" element={<ModelRegistry />} />

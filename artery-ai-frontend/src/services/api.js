@@ -1,4 +1,4 @@
-/** Infosys Artery AI — Enterprise API Service Layer. */
+﻿/** Infosys Artery AI — Enterprise API Service Layer. */
 // In Vite development, use the same-origin proxy so port fallbacks (3000,
 // 3001, etc.) still reach the API. Production Docker builds set an absolute URL.
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
@@ -387,3 +387,25 @@ export async function runVerificationSuite() {
   return request('/testing/verification-suite');
 }
 
+
+export async function getAdvancedImagingSummary() { return request('/imaging/advanced-summary'); }
+export async function getQcaMeasurements({ patientId = '', dateFrom = '', dateTo = '' } = {}) {
+  const query = new URLSearchParams();
+  if (patientId) query.set('patient_id', patientId);
+  if (dateFrom) query.set('date_from', dateFrom);
+  if (dateTo) query.set('date_to', dateTo);
+  return request(`/qca/measurements${query.size ? `?${query}` : ''}`);
+}
+export async function createQcaMeasurement(caseId, measurement) { return request(`/cases/${encodeURIComponent(caseId)}/qca-measurements`, { method: 'POST', body: JSON.stringify(measurement) }); }
+export async function reviewQcaMeasurement(caseId, measurementId, review) { return request(`/cases/${encodeURIComponent(caseId)}/qca-measurements/${encodeURIComponent(measurementId)}/review`, { method: 'PATCH', body: JSON.stringify(review) }); }
+export async function getQcaMeasurementHistory(caseId) { return request(`/cases/${encodeURIComponent(caseId)}/qca-measurements`); }
+export async function getCaseAudit(caseId, limit = 100) { const query = new URLSearchParams({ case_id: caseId, limit: String(limit) }); return request(`/activity-logs?${query}`); }
+export async function getModelMonitoring() { return request('/models/monitoring'); }
+export async function getAuthorizedPatientTimeline() { return request('/patient/timeline'); }
+export async function getDicomPacsStatus() { return request('/pacs/status'); }
+export async function getCaseDicomMetadata(caseId) { return request(`/cases/${encodeURIComponent(caseId)}/dicom-metadata`); }
+export async function getMultiViewCases() { return request('/imaging/multi-view-cases'); }
+export async function getAuthorizedPatientCases(patientId) { return request(`/patients/${encodeURIComponent(patientId)}/cases`); }
+export async function getDashboardSummary() { return request('/dashboard/summary'); }
+export async function getModelUncertainty(caseId) { return request(`/models/uncertainty/${encodeURIComponent(caseId)}`); }
+export async function getImageComparison(caseIds) { const query = new URLSearchParams({ case_ids: caseIds.join(',') }); return request(`/imaging/comparison?${query}`); }

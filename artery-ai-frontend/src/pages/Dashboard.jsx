@@ -32,7 +32,7 @@ import Button from '../components/Button/Button';
 import StatusBadge from '../components/StatusBadge/StatusBadge';
 import LoadingSpinner from '../components/Loading/LoadingSpinner';
 import DashboardModelShowcase from '../components/DashboardModelShowcase';
-import { getAppointments, getCases, getReports, getSegmentationComparison, generateSegmentationComparison } from '../services/api';
+import { getAppointments, getCases, getReports, getSegmentationComparison, generateSegmentationComparison, getDashboardSummary } from '../services/api';
 import { useLanguage } from '../context/LanguageContext';
 
 // Register Chart.js elements
@@ -54,6 +54,8 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [segmentationReport, setSegmentationReport] = useState(null);
+  const [reportMessage, setReportMessage] = useState('');
+  const [liveSummary, setLiveSummary] = useState(null);
   const [generatingReport, setGeneratingReport] = useState(false);
   const [appointments, setAppointments] = useState([]);
   const [reports, setReports] = useState([]);
@@ -79,6 +81,7 @@ export default function Dashboard() {
   }, []);
 
   useEffect(() => { getSegmentationComparison().then(setSegmentationReport).catch(() => setSegmentationReport(null)); }, []);
+  useEffect(() => { getDashboardSummary().then(setLiveSummary).catch(() => setLiveSummary(null)); }, []);
   useEffect(() => { if (user?.role?.toLowerCase() === 'doctor') getAppointments().then(setAppointments).catch(() => setAppointments([])); }, [user?.role]);
   useEffect(() => {
     getReports()
@@ -275,6 +278,14 @@ export default function Dashboard() {
       {user?.role?.toLowerCase() === 'doctor' && <Card title="My appointments" subtitle={`${appointments.filter(a => ['Pending','Confirmed'].includes(a.status) && new Date(a.scheduledAt) >= new Date()).length} upcoming or awaiting confirmation`} action={<Link to="/appointments" className="text-sm font-semibold text-sky-700 hover:underline">Open appointments</Link>}>
         {appointments.length ? <div className="divide-y divide-slate-100">{appointments.slice(0, 5).map(appointment => <div key={appointment.id} className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"><div><p className="text-sm font-semibold text-slate-900">{appointment.patientName}</p><p className="text-xs text-slate-500">{new Date(appointment.scheduledAt).toLocaleString()} · {appointment.reason || 'Appointment request'}</p></div><span className={`rounded-full px-2 py-1 text-[10px] font-semibold ${appointment.status === 'Pending' ? 'bg-amber-50 text-amber-800' : appointment.status === 'Confirmed' ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>{appointment.status}</span></div>)}</div> : <p className="text-sm text-slate-500">No patient appointment requests yet. New requests will appear here.</p>}
       </Card>}
+
+      <Card title="Live clinical workspace summary" subtitle="SQLite registry totals and workflow states from the authenticated backend">
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{[
+          ['Registered patients', liveSummary?.patients], ['Cases awaiting analysis', liveSummary?.cases?.pending],
+          ['Completed analyses', liveSummary?.cases?.completed], ['Reports awaiting review', liveSummary?.reports?.pending_review],
+        ].map(([label, value]) => <div key={label} className="rounded-lg border border-slate-200 bg-slate-50 p-3"><p className="text-[10px] font-semibold uppercase text-slate-500">{label}</p><p className="mt-1 text-xl font-bold text-slate-900">{value == null ? 'Not reported' : Number(value).toLocaleString()}</p></div>)}</div>
+        <div className="mt-3 flex flex-wrap gap-2"><Link to="/advanced-imaging" className="rounded-lg bg-sky-800 px-3 py-2 text-xs font-semibold text-white">Advanced imaging hub</Link><Link to="/qca" className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold">QCA workbench</Link><Link to="/model-monitoring" className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold">System monitoring</Link></div>
+      </Card>
 
       <DashboardModelShowcase />
 

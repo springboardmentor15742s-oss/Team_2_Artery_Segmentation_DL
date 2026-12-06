@@ -538,6 +538,23 @@ def init_db():
           comment TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
           UNIQUE(scan_id, author_id, candidate_id)
         );
+        CREATE TABLE IF NOT EXISTS qca_measurements (
+          id TEXT PRIMARY KEY,
+          scan_id TEXT NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
+          author_id TEXT NOT NULL REFERENCES users(id),
+          reference_vessel_diameter REAL NOT NULL CHECK(reference_vessel_diameter > 0),
+          minimum_lumen_diameter REAL NOT NULL CHECK(minimum_lumen_diameter >= 0),
+          diameter_stenosis_percent REAL NOT NULL CHECK(diameter_stenosis_percent BETWEEN 0 AND 100),
+          unit TEXT NOT NULL CHECK(unit IN ('mm','px')),
+          calibration_note TEXT NOT NULL DEFAULT '',
+          source TEXT NOT NULL DEFAULT 'doctor_manual',
+          status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','approved','rejected')),
+          comment TEXT NOT NULL DEFAULT '',
+          reviewed_by TEXT REFERENCES users(id),
+          reviewed_at TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS analysis_jobs (
           id TEXT PRIMARY KEY, scan_id TEXT NOT NULL REFERENCES scans(id) ON DELETE CASCADE,
           model_version TEXT, status TEXT NOT NULL DEFAULT 'Pending', message TEXT DEFAULT '',
@@ -620,6 +637,8 @@ def init_db():
           reason TEXT NOT NULL,
           evaluated_at TEXT NOT NULL
         );
+        CREATE INDEX IF NOT EXISTS idx_qca_scan_time ON qca_measurements(scan_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_qca_author_time ON qca_measurements(author_id, created_at);
         CREATE INDEX IF NOT EXISTS idx_scans_patient ON scans(patient_id);
         CREATE INDEX IF NOT EXISTS idx_scans_status ON scans(status);
         CREATE INDEX IF NOT EXISTS idx_jobs_scan ON analysis_jobs(scan_id);
@@ -632,6 +651,10 @@ def init_db():
         for environment_id, name in (("development", "Development"), ("staging", "Staging"), ("production", "Production")):
             c.execute("INSERT OR IGNORE INTO feature_environments(id,name,created_at) VALUES(?,?,?)", (environment_id, name, now_iso()))
         # Additive migrations for existing local databases.
+        qca_columns = {row[1] for row in c.execute("PRAGMA table_info(qca_measurements)").fetchall()}
+        for column, definition in {"reviewed_by": "TEXT REFERENCES users(id)", "reviewed_at": "TEXT"}.items():
+            if column not in qca_columns:
+                c.execute(f"ALTER TABLE qca_measurements ADD COLUMN {column} {definition}")
         report_columns = {row[1] for row in c.execute("PRAGMA table_info(reports)").fetchall()}
         for column, definition in {
             "reviewed_by": "TEXT DEFAULT ''", "doctor_comments": "TEXT DEFAULT ''",
@@ -848,6 +871,21 @@ class PasswordBody(BaseModel): currentPassword: str; newPassword: str; confirmPa
 class AssistantBody(BaseModel): message: str = Field(min_length=1, max_length=1000)
 class AppointmentBody(BaseModel): doctorId: str; scheduledAt: str; reason: str = Field(default="", max_length=500)
 class ReportApprovalBody(BaseModel): patientEmail: str = Field(min_length=3, max_length=254); doctorComments: str = Field(default="", max_length=5000)
+class QcaMeasurementBody(BaseModel):
+    referenceVesselDiameter: float = Field(gt=0, le=10000)
+    minimumLumenDiameter: float = Field(ge=0, le=10000)
+    unit: Literal["mm", "px"] = "px"
+    calibrationNote: str = Field(default="", max_length=500)
+    comment: str = Field(default="", max_length=2000)
+
+class QcaReviewBody(BaseModel):
+    referenceVesselDiameter: float = Field(gt=0, le=10000)
+    minimumLumenDiameter: float = Field(ge=0, le=10000)
+    unit: Literal["mm", "px"] = "px"
+    calibrationNote: str = Field(default="", max_length=500)
+    comment: str = Field(default="", max_length=2000)
+    status: Literal["approved", "rejected"]
+
 class ReviewAnnotationBody(BaseModel):
     candidateId: str = Field(min_length=1, max_length=100)
     decision: Literal["confirmed", "rejected", "uncertain"]
@@ -1887,14 +1925,16 @@ def model_registry(user=Depends(clinical_user)):
     }
 
 @app.get("/api/activity-logs")
-def activity_logs(limit: int = Query(100, ge=1, le=500), user=Depends(clinical_user)):
+def activity_logs(limit: int = Query(100, ge=1, le=500), case_id: Optional[str] = Query(None, min_length=1, max_length=120), user=Depends(clinical_user)):
     with connect() as c:
-        rows = c.execute(
-            """SELECT a.id,a.user_id,a.action,a.entity_type,a.entity_id,a.created_at,u.name AS actor_name
-               FROM audit_logs a LEFT JOIN users u ON u.id=a.user_id
-               ORDER BY a.created_at DESC,a.id DESC LIMIT ?""",
-            (limit,),
-        ).fetchall()
+        sql = "SELECT a.id,a.user_id,a.action,a.entity_type,a.entity_id,a.created_at,u.name AS actor_name FROM audit_logs a LEFT JOIN users u ON u.id=a.user_id"
+        args = []
+        if case_id:
+            sql += " WHERE a.entity_type='scan' AND a.entity_id=?"
+            args.append(case_id)
+        sql += " ORDER BY a.created_at DESC,a.id DESC LIMIT ?"
+        args.append(limit)
+        rows = c.execute(sql, args).fetchall()
     return [{
         "id": row["id"],
         "userId": row["user_id"],
@@ -1904,6 +1944,259 @@ def activity_logs(limit: int = Query(100, ge=1, le=500), user=Depends(clinical_u
         "entityId": row["entity_id"],
         "timestamp": row["created_at"],
     } for row in rows]
+
+def qca_public(row):
+    return {
+        "id": row["id"], "caseId": row["scan_id"], "authorId": row["author_id"],
+        "author": row["author_name"], "referenceVesselDiameter": row["reference_vessel_diameter"],
+        "minimumLumenDiameter": row["minimum_lumen_diameter"],
+        "diameterStenosisPercent": row["diameter_stenosis_percent"], "unit": row["unit"],
+        "calibrationNote": row["calibration_note"], "calibrated": row["unit"] == "mm" and bool(row["calibration_note"].strip()),
+        "source": row["source"], "status": row["status"], "comment": row["comment"],
+        "reviewer": row["reviewer_name"] if "reviewer_name" in row.keys() else None,
+        "reviewedAt": row["reviewed_at"] if "reviewed_at" in row.keys() else None,
+        "createdAt": row["created_at"], "updatedAt": row["updated_at"],
+    }
+
+
+@app.get("/api/qca/measurements")
+def list_qca_measurements(patient_id: str = Query("", max_length=120), date_from: str = Query("", max_length=10),
+                          date_to: str = Query("", max_length=10), limit: int = Query(200, ge=1, le=500),
+                          user=Depends(clinical_user)):
+    clauses, args = [], []
+    if patient_id:
+        clauses.append("s.patient_id=?"); args.append(patient_id)
+    if date_from:
+        clauses.append("substr(q.created_at,1,10)>=?"); args.append(date_from)
+    if date_to:
+        clauses.append("substr(q.created_at,1,10)<=?"); args.append(date_to)
+    sql = "SELECT q.*,u.name AS author_name,reviewer.name AS reviewer_name FROM qca_measurements q JOIN users u ON u.id=q.author_id LEFT JOIN users reviewer ON reviewer.id=q.reviewed_by JOIN scans s ON s.id=q.scan_id"
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY q.created_at DESC LIMIT ?"; args.append(limit)
+    with connect() as c:
+        rows = c.execute(sql, args).fetchall()
+    return {"measurements": [qca_public(row) for row in rows], "count": len(rows),
+            "formula": "((reference vessel diameter - minimum lumen diameter) / reference vessel diameter) * 100",
+            "notice": "Operator-entered measurements are review records, not model predictions or a confirmed diagnosis. mm requires a calibration note."}
+
+
+@app.get("/api/cases/{case_id}/qca-measurements")
+def case_qca_measurement_history(case_id: str, user=Depends(clinical_user)):
+    with connect() as c:
+        if not c.execute("SELECT 1 FROM scans WHERE id=?", (case_id,)).fetchone():
+            raise HTTPException(404, "Case not found")
+        rows = c.execute("SELECT q.*,u.name AS author_name,reviewer.name AS reviewer_name FROM qca_measurements q JOIN users u ON u.id=q.author_id LEFT JOIN users reviewer ON reviewer.id=q.reviewed_by WHERE q.scan_id=? ORDER BY q.created_at DESC", (case_id,)).fetchall()
+    return {"caseId": case_id, "measurements": [qca_public(row) for row in rows], "count": len(rows)}
+
+
+@app.post("/api/cases/{case_id}/qca-measurements", status_code=201)
+def create_case_qca_measurement(case_id: str, body: QcaMeasurementBody, user=Depends(clinical_user)):
+    if body.minimumLumenDiameter > body.referenceVesselDiameter:
+        raise HTTPException(422, "Minimum lumen diameter cannot exceed reference vessel diameter.")
+    if body.unit == "mm" and not body.calibrationNote.strip():
+        raise HTTPException(422, "Record the calibration source before saving measurements in millimetres.")
+    percent = round((body.referenceVesselDiameter - body.minimumLumenDiameter) / body.referenceVesselDiameter * 100, 2)
+    now, measurement_id = now_iso(), "QCA-" + secrets.token_hex(8).upper()
+    with connect() as c:
+        if not c.execute("SELECT 1 FROM scans WHERE id=?", (case_id,)).fetchone():
+            raise HTTPException(404, "Case not found")
+        c.execute("INSERT INTO qca_measurements(id,scan_id,author_id,reference_vessel_diameter,minimum_lumen_diameter,diameter_stenosis_percent,unit,calibration_note,source,status,comment,reviewed_by,reviewed_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                  (measurement_id, case_id, user["id"], body.referenceVesselDiameter, body.minimumLumenDiameter, percent, body.unit, body.calibrationNote.strip(), "doctor_manual", "draft", body.comment.strip(), None, None, now, now))
+        c.execute("INSERT INTO audit_logs(user_id,action,entity_type,entity_id,created_at) VALUES(?,?,?,?,?)", (user["id"], "create_qca_measurement", "scan", case_id, now))
+        row = c.execute("SELECT q.*,u.name AS author_name FROM qca_measurements q JOIN users u ON u.id=q.author_id WHERE q.id=?", (measurement_id,)).fetchone()
+    return qca_public(row)
+
+
+@app.patch("/api/cases/{case_id}/qca-measurements/{measurement_id}/review")
+def review_qca_measurement(case_id: str, measurement_id: str, body: QcaReviewBody, user=Depends(clinical_user)):
+    if body.minimumLumenDiameter > body.referenceVesselDiameter:
+        raise HTTPException(422, "Minimum lumen diameter cannot exceed reference vessel diameter.")
+    if body.unit == "mm" and not body.calibrationNote.strip():
+        raise HTTPException(422, "Record the calibration source before approving millimetres.")
+    now = now_iso()
+    percent = round((body.referenceVesselDiameter - body.minimumLumenDiameter) / body.referenceVesselDiameter * 100, 2)
+    with connect() as c:
+        row = c.execute("SELECT id FROM qca_measurements WHERE id=? AND scan_id=?", (measurement_id, case_id)).fetchone()
+        if not row:
+            raise HTTPException(404, "QCA record not found for this case")
+        c.execute("UPDATE qca_measurements SET reference_vessel_diameter=?,minimum_lumen_diameter=?,diameter_stenosis_percent=?,unit=?,calibration_note=?,status=?,comment=?,reviewed_by=?,reviewed_at=?,updated_at=? WHERE id=?",
+                  (body.referenceVesselDiameter, body.minimumLumenDiameter, percent, body.unit, body.calibrationNote.strip(), body.status, body.comment.strip(), user["id"], now, now, measurement_id))
+        c.execute("INSERT INTO audit_logs(user_id,action,entity_type,entity_id,created_at) VALUES(?,?,?,?,?)",
+                  (user["id"], f"{body.status}_qca_measurement", "scan", case_id, now))
+        updated = c.execute("SELECT q.*,u.name AS author_name,reviewer.name AS reviewer_name FROM qca_measurements q JOIN users u ON u.id=q.author_id LEFT JOIN users reviewer ON reviewer.id=q.reviewed_by WHERE q.id=?", (measurement_id,)).fetchone()
+    result = qca_public(updated)
+    result["reviewer"] = updated["reviewer_name"]
+    result["reviewedAt"] = updated["reviewed_at"]
+    return result
+
+
+@app.get("/api/dashboard/summary")
+def dashboard_summary(user=Depends(clinical_user)):
+    with connect() as c:
+        scans = c.execute("SELECT COUNT(*) total,SUM(CASE WHEN status='Pending' THEN 1 ELSE 0 END) pending,SUM(CASE WHEN status='In Progress' THEN 1 ELSE 0 END) in_progress,SUM(CASE WHEN status='Completed' THEN 1 ELSE 0 END) completed,SUM(CASE WHEN status IN ('Review Required','Failed') THEN 1 ELSE 0 END) needs_review FROM scans").fetchone()
+        reports = c.execute("SELECT COUNT(*) total,SUM(CASE WHEN status='Pending Review' THEN 1 ELSE 0 END) pending_review,SUM(CASE WHEN status='Approved' THEN 1 ELSE 0 END) approved FROM reports").fetchone()
+        patient_count = c.execute("SELECT COUNT(*) FROM patients").fetchone()[0]
+        appointments = c.execute("SELECT COUNT(*) FROM appointments WHERE status IN ('Pending','Confirmed')").fetchone()[0]
+        modalities = c.execute("SELECT modality,COUNT(*) count FROM scans GROUP BY modality ORDER BY count DESC").fetchall()
+        statuses = c.execute("SELECT status,COUNT(*) count FROM scans GROUP BY status ORDER BY count DESC").fetchall()
+    return {"patients": patient_count,
+            "totalCases": scans["total"] or 0, "pendingCases": scans["pending"] or 0,
+            "inProgressCases": scans["in_progress"] or 0, "completedCases": scans["completed"] or 0,
+            "reviewCases": scans["needs_review"] or 0,
+            "pendingReviewReports": reports["pending_review"] or 0,
+            "approvedReports": reports["approved"] or 0, "totalReports": reports["total"] or 0,
+            "activeAppointments": appointments,
+            "cases": {"total": scans["total"] or 0, "pending": scans["pending"] or 0,
+                      "in_progress": scans["in_progress"] or 0, "completed": scans["completed"] or 0,
+                      "needs_review": scans["needs_review"] or 0},
+            "reports": {"total": reports["total"] or 0, "pending_review": reports["pending_review"] or 0,
+                        "approved": reports["approved"] or 0},
+            "model": {"segmentationModel": ai_engine_instance.segmentation_model_name,
+                      "deepSegmentationLoaded": ai_engine_instance.segmentation_model is not None,
+                      "cadicaDetectorLoaded": ai_engine_instance.cadica_detector is not None},
+            "distribution": {"modalities": [dict(row) for row in modalities],
+                             "statuses": [dict(row) for row in statuses]}, "generatedAt": now_iso()}
+
+
+@app.get("/api/patients/{patient_id}/cases")
+def patient_cases_for_clinician(patient_id: str, user=Depends(clinical_user)):
+    with connect() as c:
+        patient = c.execute("SELECT patient_id,age,gender,medical_history,risk_factors_json FROM patients WHERE patient_id=?", (patient_id,)).fetchone()
+        if not patient:
+            raise HTTPException(404, "Patient record not found")
+        rows = c.execute("SELECT * FROM scans WHERE patient_id=? ORDER BY scan_date DESC,created_at DESC", (patient_id,)).fetchall()
+    cases = [case_public({**dict(row), "age": patient["age"], "gender": patient["gender"], "medical_history": patient["medical_history"], "risk_factors_json": patient["risk_factors_json"]}) for row in rows]
+    return {"patientId": patient_id, "demographics": {"age": patient["age"], "gender": patient["gender"]}, "medicalHistory": patient["medical_history"], "riskFactors": json_load(patient["risk_factors_json"], []), "cases": cases}
+
+
+@app.get("/api/patient/timeline")
+def authorized_patient_timeline(user=Depends(current_user)):
+    if str(user["role"]).lower() != "patient":
+        raise HTTPException(403, "This endpoint is for patient accounts.")
+    reports = get_patient_reports(user)
+    with connect() as c:
+        appointments = c.execute("SELECT a.id,a.scheduled_at,a.reason,a.status,a.created_at,d.name AS doctor_name,d.department AS doctor_specialty FROM appointments a JOIN users d ON d.id=a.doctor_user_id WHERE a.patient_user_id=? ORDER BY a.scheduled_at DESC", (user["id"],)).fetchall()
+    events = [{"type": "approved_report", "date": r.get("reportDate"), "caseId": r.get("caseId"), "title": "Doctor-approved report", "status": "Approved", "reportId": r.get("id"), "summary": r.get("summary"), "modality": r.get("modality")} for r in reports]
+    events.extend({"type": "appointment", "date": a["scheduled_at"], "caseId": None, "title": "Appointment", "status": a["status"], "appointmentId": a["id"], "summary": a["reason"], "doctor": a["doctor_name"], "specialty": a["doctor_specialty"]} for a in appointments)
+    events.sort(key=lambda item: item.get("date") or "", reverse=True)
+    return {"events": events, "approvedReports": reports, "appointments": [dict(a) for a in appointments], "notice": "Only this patient?s own appointments and reports explicitly approved and published to this account are included."}
+
+
+@app.get("/api/imaging/advanced-summary")
+def advanced_imaging_summary(user=Depends(clinical_user)):
+    manifest = DATASET_DIR / "clinical_manifest.csv"
+    image_root = DATASET_DIR / "images"
+    mask_root = DATASET_DIR / "masks"
+    paired_masks = sum(1 for image in image_root.glob("*.png") if (mask_root / f"{image.stem}_mask.png").is_file()) if manifest.is_file() and image_root.is_dir() and mask_root.is_dir() else 0
+    with connect() as c:
+        modalities = c.execute("SELECT modality,COUNT(*) count FROM scans GROUP BY modality").fetchall()
+        uploaded = c.execute("SELECT file_path,file_info_json FROM scans WHERE file_path IS NOT NULL OR file_info_json IS NOT NULL").fetchall()
+        multi = c.execute("SELECT COUNT(*) FROM (SELECT patient_id FROM scans GROUP BY patient_id HAVING COUNT(*)>1)").fetchone()[0]
+    dcm_count = sum(1 for row in uploaded if row["file_path"] and str(row["file_path"]).lower().endswith(".dcm"))
+    volume_inputs = sum(1 for row in uploaded if row["file_path"] and str(row["file_path"]).lower().endswith((".nii", ".nii.gz", ".mhd")))
+    multi_frame = sum(1 for row in uploaded if (json_load(row["file_info_json"], {}).get("dicomMetadata") or {}).get("frames", 1) > 1)
+    volume_inputs += multi_frame
+    cadica_root = DATASET_DIR / "CADICA" / "selectedVideos"
+    cadica_available = bool(cadica_root.is_dir() and any(cadica_root.glob("p*/v*/input/*.png")))
+    return {"dataset": {"clinicalManifestAvailable": manifest.is_file(), "paired2dMaskCount": paired_masks, "cadicaFramesAvailable": cadica_available, "arcadeAnnotationsAvailable": arcade_root() is not None},
+            "studies": {"casesWithFileMetadata": len(uploaded), "localDicomCases": dcm_count, "multiframeDicomCases": multi_frame, "threeDimensionalVolumeInputs": volume_inputs, "patientsWithMultipleScans": multi, "modalities": [dict(row) for row in modalities]},
+            "capabilities": {"pacsConnection": "not configured", "crossViewCorrespondence": "not computed; no image matching is inferred", "3dReconstruction": "requires actual volumetric data; benchmark inputs are 2D", "pixelToMillimetreCalibration": "requires operator-supplied calibration"}}
+
+
+@app.get("/api/imaging/multi-view-cases")
+def multi_view_cases(user=Depends(clinical_user)):
+    with connect() as c:
+        rows = c.execute("SELECT s.id,s.patient_id,s.modality,s.anatomical_region,s.scan_date,s.status,s.file_info_json,s.file_path FROM scans s JOIN (SELECT patient_id FROM scans GROUP BY patient_id HAVING COUNT(*)>1) p ON p.patient_id=s.patient_id ORDER BY s.patient_id,s.scan_date DESC LIMIT 500").fetchall()
+    groups = {}
+    for row in rows:
+        info = json_load(row["file_info_json"], {})
+        groups.setdefault(row["patient_id"], []).append({"caseId": row["id"], "modality": row["modality"], "region": row["anatomical_region"], "date": row["scan_date"], "status": row["status"], "fileAvailable": bool(row["file_path"] and Path(row["file_path"]).is_file()), "viewAngle": info.get("viewAngle") or (info.get("dicomMetadata") or {}).get("viewPosition")})
+    return {"groups": [{"patientId": pid, "cases": cases, "crossViewCorrespondence": "not established"} for pid, cases in groups.items()], "notice": "Grouped by patient key only. Shared patient ID does not prove matching vessel or view correspondence."}
+
+
+@app.get("/api/imaging/comparison")
+def imaging_comparison(case_ids: str = Query(..., min_length=1, max_length=600), user=Depends(clinical_user)):
+    identifiers = list(dict.fromkeys(item.strip() for item in case_ids.split(",") if item.strip()))
+    if not 1 <= len(identifiers) <= 4:
+        raise HTTPException(422, "Select between one and four cases for comparison.")
+    placeholders = ",".join("?" for _ in identifiers)
+    with connect() as c:
+        rows = c.execute(f"SELECT * FROM scans WHERE id IN ({placeholders})", identifiers).fetchall()
+    found = {row["id"]: row for row in rows}
+    if any(item not in found for item in identifiers):
+        raise HTTPException(404, "One or more case IDs were not found.")
+    ordered = [found[item] for item in identifiers]
+    return {"cases": [case_public({**dict(row), "age": None, "gender": None, "medical_history": "", "risk_factors_json": "[]"}) for row in ordered], "samePatient": len({row["patient_id"] for row in ordered}) == 1, "crossViewCorrespondence": "not computed", "notice": "Side-by-side inspection only. Shared patient ID does not establish matching anatomy or treatment effect."}
+
+
+@app.get("/api/cases/{case_id}/dicom-metadata")
+def case_dicom_metadata(case_id: str, user=Depends(clinical_user)):
+    with connect() as c:
+        row = c.execute("SELECT file_path,file_info_json,modality FROM scans WHERE id=?", (case_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Case not found")
+    path = Path(row["file_path"]) if row["file_path"] else None
+    if not path or not path.is_file() or path.suffix.lower() != ".dcm":
+        return {"caseId": case_id, "dicomAvailable": False, "metadata": None, "message": "No local single-file DICOM study is attached. No PACS server is configured."}
+    try:
+        import pydicom
+        dataset = pydicom.dcmread(path, stop_before_pixels=True)
+        tags = ("Modality", "StudyDate", "SeriesDate", "StudyDescription", "SeriesDescription", "ViewPosition", "Rows", "Columns", "NumberOfFrames", "PixelSpacing", "ImagerPixelSpacing", "CineRate", "FrameTime")
+        metadata = {key: (list(getattr(dataset, key)) if key in {"PixelSpacing", "ImagerPixelSpacing"} else str(getattr(dataset, key))) for key in tags if getattr(dataset, key, None) is not None}
+        metadata["localCaseModality"] = row["modality"]
+        return {"caseId": case_id, "dicomAvailable": True, "metadata": metadata, "pacsConfigured": False, "message": "Local DICOM header only; no PACS server configured."}
+    except Exception as exc:
+        raise HTTPException(422, f"Could not read DICOM header: {exc}") from exc
+
+
+@app.get("/api/pacs/status")
+def pacs_status(user=Depends(clinical_user)):
+    configured = bool(os.getenv("DICOM_PACS_HOST", "").strip() and os.getenv("DICOM_PACS_PORT", "").strip())
+    with connect() as c:
+        local_count = c.execute("SELECT COUNT(*) FROM scans WHERE lower(file_path) LIKE '%.dcm'").fetchone()[0]
+    return {"pacsConfigured": configured, "server": os.getenv("DICOM_PACS_HOST") if configured else None, "localDicomCaseCount": local_count, "networkQueryEnabled": False, "message": "No PACS endpoint is configured; local DICOM support is not a PACS connection."}
+
+
+@app.get("/api/models/uncertainty/{case_id}")
+def model_uncertainty(case_id: str, user=Depends(clinical_user)):
+    with connect() as c:
+        scan = c.execute("SELECT s.model_version,sr.visualizations_json,sr.confidence_score,sr.created_at AS analyzed_at FROM scans s LEFT JOIN segmentation_results sr ON sr.id=(SELECT latest.id FROM segmentation_results latest WHERE latest.scan_id=s.id ORDER BY latest.created_at DESC LIMIT 1) WHERE s.id=?", (case_id,)).fetchone()
+    if not scan:
+        raise HTTPException(404, "Case not found")
+    visuals = json_load(scan["visualizations_json"], {})
+    candidates = visuals.get("candidate_regions", [])
+    return {"caseId": case_id, "analysisAvailable": bool(visuals), "modelVersion": visuals.get("model_version") or scan["model_version"], "analyzedAt": scan["analyzed_at"], "qualityCheck": visuals.get("quality_check"), "segmentationValid": (visuals.get("stenosis_detection_pipeline") or {}).get("segmentation_valid"), "candidateCount": len(candidates) if isinstance(candidates, list) else None, "confidenceScore": scan["confidence_score"], "confidenceCalibrated": False, "notice": "No calibrated per-scan probability or uncertainty interval is currently supplied. See quality, segmentation, and model provenance; clinician review remains necessary."}
+
+
+@app.get("/api/models/monitoring")
+def model_monitoring(user=Depends(clinical_user)):
+    with connect() as c:
+        scans = c.execute("SELECT COUNT(*) total,SUM(CASE WHEN status='Pending' THEN 1 ELSE 0 END) pending,SUM(CASE WHEN status='Completed' THEN 1 ELSE 0 END) completed FROM scans").fetchone()
+        qca_count = c.execute("SELECT COUNT(*) FROM qca_measurements").fetchone()[0]
+        audit_count = c.execute("SELECT COUNT(*) FROM audit_logs").fetchone()[0]
+        roles = c.execute("SELECT role,COUNT(*) count FROM users GROUP BY role").fetchall()
+    with _METRIC_LOCK:
+        requests = [{"method": method, "route": route, "status": status, "count": count} for (method, route, status), count in sorted(_HTTP_REQUESTS.items())]
+    report_path = TRAINING_DIR / "test_report.json"
+    report = json_load(report_path.read_text(encoding="utf-8"), {}) if report_path.is_file() else {}
+    return {"generatedAt": now_iso(), "api": {"status": "running", "processRequestCounters": requests}, "database": {"caseCount": scans["total"], "pendingCount": scans["pending"], "completedCount": scans["completed"], "roleCounts": [dict(row) for row in roles], "auditEventCount": audit_count, "manualQcaRecordCount": qca_count}, "models": {"activeSegmentationModel": ai_engine_instance.segmentation_model_name, "deepSegmentationLoaded": ai_engine_instance.segmentation_model is not None, "cadicaDetectorLoaded": ai_engine_instance.cadica_detector is not None, "latestEvaluationAt": report.get("timestamp"), "latestHeldOutCaseCount": report.get("test_cases_count"), "driftStatus": "not computed; validated baseline unavailable"}, "notice": "Live counters and saved inventory only. Drift and clinical performance are not inferred."}
+
+
+@app.get("/api/features/catalog")
+def advanced_feature_catalog(user=Depends(current_user)):
+    summary = advanced_imaging_summary(user) if str(user["role"]).lower() != "patient" else None
+    if summary is None:
+        return {"features": [{"id": "patient-timeline", "title": "Patient health timeline", "available": True}], "notice": "Patient-only features are restricted to this account's approved reports and appointments."}
+    return {"features": [
+        {"id": "viewer-3d", "title": "3D visualization", "available": summary["studies"]["threeDimensionalVolumeInputs"] > 0, "reason": "Needs a real volumetric DICOM/NIfTI input; no 3D is reconstructed from 2D images."},
+        {"id": "qca", "title": "Manual QCA review records", "available": True, "reason": "Measurements are operator-entered; millimetres require calibration."},
+        {"id": "multiview", "title": "Multi-view grouping", "available": summary["studies"]["patientsWithMultipleScans"] > 0, "reason": "Grouped by patient identifier; anatomical correspondence is not established."},
+        {"id": "pacs", "title": "PACS connectivity", "available": bool(os.getenv("DICOM_PACS_HOST", "")), "reason": "Configure a validated DICOM/PACS endpoint before enabling network retrieval."},
+        {"id": "uncertainty", "title": "Calibrated model uncertainty", "available": False, "reason": "No calibrated uncertainty estimator is configured."},
+        {"id": "monitoring", "title": "Model and audit monitoring", "available": True},
+    ], "notice": "Availability reflects current local files, runtime state and environment configuration."}
+
 
 def feature_manager(user):
     if not feature_manager_access(user):
