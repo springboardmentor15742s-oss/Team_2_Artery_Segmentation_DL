@@ -52,6 +52,7 @@ const WORKSPACE_ITEMS = [
   { path: '/explainability', label: 'XAI & Uncertainty', icon: Eye },
   { path: '/dicom-pacs', label: 'DICOM / PACS', icon: Database },
   { path: '/model-monitoring', label: 'Model Monitoring', icon: Activity },
+  { path: '/model-uncertainty', label: 'Model Disagreement / Uncertainty', icon: Eye },
   { path: '/model-registry', label: 'Model Registry', icon: FlaskConical },
   { path: '/testing-suite', label: 'Testing Suites', icon: Activity },
   { path: '/activity-logs', label: 'Activity Logs', icon: History },

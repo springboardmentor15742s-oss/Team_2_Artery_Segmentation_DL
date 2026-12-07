@@ -94,6 +94,7 @@ export default function AppRoutes() {
         <Route path="/patient-timeline" element={<PatientTimeline />} />
         <Route path="/dicom-pacs" element={<DicomPacs />} />
         <Route path="/model-monitoring" element={<ModelMonitoring />} />
+        <Route path="/model-uncertainty" element={<Explainability />} />
         <Route path="/stenosis-leaderboard" element={<StenosisLeaderboard />} />
         <Route path="/segmentation-results" element={<VesselSegmentationResults />} />
         <Route path="/model-registry" element={<ModelRegistry />} />

@@ -407,5 +407,6 @@ export async function getCaseDicomMetadata(caseId) { return request(`/cases/${en
 export async function getMultiViewCases() { return request('/imaging/multi-view-cases'); }
 export async function getAuthorizedPatientCases(patientId) { return request(`/patients/${encodeURIComponent(patientId)}/cases`); }
 export async function getDashboardSummary() { return request('/dashboard/summary'); }
+export async function compareSegmentationEnsemble(caseId) { return request(`/models/segmentation-ensemble/${encodeURIComponent(caseId)}`); }
 export async function getModelUncertainty(caseId) { return request(`/models/uncertainty/${encodeURIComponent(caseId)}`); }
 export async function getImageComparison(caseIds) { const query = new URLSearchParams({ case_ids: caseIds.join(',') }); return request(`/imaging/comparison?${query}`); }

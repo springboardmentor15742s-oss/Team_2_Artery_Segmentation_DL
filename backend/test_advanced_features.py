@@ -98,6 +98,58 @@ class AdvancedFeatureSmokeTests(unittest.TestCase):
                 'referenceVesselDiameter': 2, 'minimumLumenDiameter': 1, 'unit': 'mm'})
             self.assertEqual(missing_scale[0], 422)
 
+    def test_paired_unet_models_return_real_heldout_outputs_without_database_writes(self):
+        before_status, before = request('/api/dashboard/summary', self.token)
+        self.assertEqual(before_status, 200)
+        test_status, gallery = request('/api/model/segmentation-gallery?split=test&offset=0&limit=1', self.token)
+        self.assertEqual(test_status, 200)
+        self.assertTrue(gallery.get('samples'))
+        case_id = gallery['samples'][0]['caseId']
+        status, result = request(f'/api/models/segmentation-ensemble/{case_id}', self.token)
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result['split'], 'test')
+        self.assertIn('U-Net', result['metricsAgainstReference'])
+        self.assertIn('U-Net++', result['metricsAgainstReference'])
+        self.assertIn('Probability mean ensemble', result['metricsAgainstReference'])
+        self.assertIn('visualization', result['disagreement'])
+        self.assertFalse(result['disagreement']['calibratedUncertainty'])
+        for name in ('U-Net', 'U-Net++'):
+            self.assertIn(name, result['models'])
+            self.assertTrue(result['images']['predictions'][name].startswith('data:image/png;base64,'))
+        clinical_case = next((item['id'] for item in self.cases if item['id'] != case_id), None)
+        if clinical_case:
+            rejected_status, _ = request(f'/api/models/segmentation-ensemble/{clinical_case}', self.token)
+            self.assertIn(rejected_status, (404, 409))
+        after_status, after = request('/api/dashboard/summary', self.token)
+        self.assertEqual(after_status, 200)
+        self.assertEqual(before['totalCases'], after['totalCases'])
+        self.assertEqual(before['totalReports'], after['totalReports'])
+
+    def test_paired_unet_models_return_real_test_outputs_without_changing_records(self):
+        before_status, before = request('/api/dashboard/summary', self.token)
+        self.assertEqual(before_status, 200)
+        gallery_status, gallery = request('/api/model/segmentation-gallery?split=test&offset=0&limit=1', self.token)
+        self.assertEqual(gallery_status, 200)
+        self.assertTrue(gallery.get('samples'))
+        case_id = gallery['samples'][0]['caseId']
+        status, result = request(f'/api/models/segmentation-ensemble/{case_id}', self.token)
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result['split'], 'test')
+        self.assertIn('U-Net', result['metricsAgainstReference'])
+        self.assertIn('U-Net++', result['metricsAgainstReference'])
+        self.assertIn('Probability mean ensemble', result['metricsAgainstReference'])
+        self.assertFalse(result['disagreement']['calibratedUncertainty'])
+        for name in ('U-Net', 'U-Net++'):
+            self.assertTrue(result['images']['predictions'][name].startswith('data:image/png;base64,'))
+        other = next((item['id'] for item in self.cases if item['id'] != case_id), None)
+        if other:
+            rejected_status, _ = request(f'/api/models/segmentation-ensemble/{other}', self.token)
+            self.assertIn(rejected_status, (404, 409))
+        after_status, after = request('/api/dashboard/summary', self.token)
+        self.assertEqual(after_status, 200)
+        self.assertEqual(before['totalCases'], after['totalCases'])
+        self.assertEqual(before['totalReports'], after['totalReports'])
+
     def test_existing_model_registry_and_segmentation_gallery_remain_available(self):
         self.assertEqual(request('/api/model/registry', self.token)[0], 200)
         status, gallery = request('/api/model/segmentation-gallery?split=test&offset=0&limit=1', self.token)

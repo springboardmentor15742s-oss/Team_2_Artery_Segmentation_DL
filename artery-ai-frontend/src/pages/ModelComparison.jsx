@@ -31,7 +31,7 @@ import { Bar, Radar } from 'react-chartjs-2';
 import Card from '../components/Card/Card';
 import Button from '../components/Button/Button';
 import LoadingSpinner from '../components/Loading/LoadingSpinner';
-import { getSegmentationComparison, generateSegmentationComparison, getModelReports, getReports, getModelStatus } from '../services/api';
+import { getSegmentationComparison, generateSegmentationComparison, getModelReports, getReports, getModelStatus, compareSegmentationEnsemble, getSegmentationGallery } from '../services/api';
 
 ChartJS.register(
   CategoryScale,
@@ -55,6 +55,11 @@ export default function ModelComparison() {
   const [generating, setGenerating] = useState(false);
   const [message, setMessage] = useState('');
   const [selectedMetric, setSelectedMetric] = useState('dice');
+  const [ensembleCases, setEnsembleCases] = useState([]);
+  const [ensembleCaseId, setEnsembleCaseId] = useState('');
+  const [ensembleResult, setEnsembleResult] = useState(null);
+  const [ensembleBusy, setEnsembleBusy] = useState(false);
+  const [ensembleError, setEnsembleError] = useState('');
 
   const fetchData = async () => {
     try {
@@ -78,7 +83,21 @@ export default function ModelComparison() {
 
   useEffect(() => {
     fetchData();
+    getSegmentationGallery({split:'test',offset:0,limit:12}).then(result => {
+      const eligible = (result.samples || []).map(sample => ({id:sample.caseId,patientId:sample.caseId,scanDate:sample.split}));
+      setEnsembleCases(eligible);
+      setEnsembleCaseId(current => current || eligible[0]?.id || '');
+    }).catch(() => setEnsembleCases([]));
   }, []);
+
+  const runPairedComparison = async () => {
+    if (!ensembleCaseId) return;
+    setEnsembleBusy(true); setEnsembleError(''); setEnsembleResult(null);
+    try { setEnsembleResult(await compareSegmentationEnsemble(ensembleCaseId)); }
+    catch (cause) { setEnsembleError(cause.message || 'Paired U-Net comparison failed.'); }
+    finally { setEnsembleBusy(false); }
+  };
+
 
   const handleRunEvaluation = async () => {
     setGenerating(true);
@@ -277,6 +296,13 @@ export default function ModelComparison() {
           {message}
         </div>
       )}
+
+      <Card title="Same-scan U-Net / U-Net++ comparison" subtitle="Actual saved checkpoints on a selected held-out case and its reference mask; the active model is unchanged">
+        <div className="flex flex-wrap items-end gap-3"><label className="min-w-[260px] flex-1 text-xs font-semibold text-slate-700">Held-out labeled case<select value={ensembleCaseId} onChange={event=>setEnsembleCaseId(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white p-2.5 text-sm"><option value="">Select a held-out case</option>{ensembleCases.map(item=><option key={item.id} value={item.id}>{item.id} ? {item.patientId} ? {item.scanDate||'date unavailable'}</option>)}</select></label><Button size="sm" variant="primary" icon={Layers} disabled={!ensembleCaseId||ensembleBusy} onClick={runPairedComparison}>{ensembleBusy?'Running both saved models?':'Compare both models'}</Button>{ensembleCaseId && <Link to={`/model-uncertainty?caseId=${encodeURIComponent(ensembleCaseId)}`} className="rounded-lg border border-violet-300 px-3 py-2 text-xs font-semibold text-violet-900">Open disagreement analysis</Link>}</div>
+        {ensembleError&&<p role="alert" className="mt-3 rounded bg-rose-50 p-3 text-xs text-rose-800">{ensembleError}</p>}
+        {ensembleResult&&<div className="mt-4 space-y-4"><p className="text-xs text-slate-600">{ensembleResult.caseId} · {ensembleResult.split} · {ensembleResult.inferenceSeconds}s inference</p><p className="text-[10px] text-slate-500">Dice/IoU/precision/recall use the reference mask; TP/FP/FN overlays compare each prediction with that mask. The yellow disagreement image compares U-Net against U-Net++.</p><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{Object.entries(ensembleResult.metricsAgainstReference||{}).map(([name,metrics])=><article key={name} className="rounded-lg border border-slate-200 p-3"><h3 className="text-sm font-bold">{name}</h3><p className="mt-2 text-[10px]">Dice {metrics.dice} ? IoU {metrics.iou}</p><p className="text-[10px] text-slate-600">Precision {metrics.precision} ? Recall {metrics.recall} ? Accuracy {metrics.accuracy}</p><p className="text-[10px] text-slate-500">TP {metrics.confusion.tp} ? FP {metrics.confusion.fp} ? FN {metrics.confusion.fn}</p></article>)}</div><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">{[['Original',ensembleResult.images?.original],['Reference mask',ensembleResult.images?.groundTruth],['U-Net',ensembleResult.images?.predictions?.['U-Net']],['U-Net++',ensembleResult.images?.predictions?.['U-Net++']],['U-Net overlay',ensembleResult.images?.overlays?.['U-Net']],['U-Net++ overlay',ensembleResult.images?.overlays?.['U-Net++']],['Model disagreement',ensembleResult.disagreement?.visualization]].map(([label,source])=><figure key={label} className="overflow-hidden rounded-lg border border-slate-200"><figcaption className="border-b px-2 py-1.5 text-[10px] font-semibold">{label}</figcaption>{source?<img src={source} alt={`${label} ${ensembleResult.caseId}`} className="h-40 w-full bg-slate-950 object-contain"/>:<p className="grid h-40 place-items-center text-xs text-slate-400">Unavailable</p>}</figure>)}</div><p className="rounded bg-amber-50 p-3 text-[10px] leading-relaxed text-amber-950">{ensembleResult.notice} Disagreement {ensembleResult.disagreement?.pixels}/{ensembleResult.disagreement?.totalPixels} pixels ({ensembleResult.disagreement?.fraction==null?'not reported':`${(ensembleResult.disagreement.fraction*100).toFixed(2)}%`}); it is not calibrated uncertainty.</p></div>}
+        {!ensembleResult&&!ensembleError&&<p className="mt-3 text-[10px] text-slate-500">Only manifest-listed held-out cases with paired reference masks are eligible. No prediction is saved and the active model is unchanged.</p>}
+      </Card>
 
       {/* Summary KPI Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">

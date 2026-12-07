@@ -69,6 +69,7 @@ IMAGES_DIR = DATASET_DIR / "images"
 TRAINING_DIR = PROJECT_ROOT / "training"
 _ARCADE_INDEX = None
 _CADICA_INDEX = None
+_SEGMENTATION_COMPARISON_MODELS = None
 logger = logging.getLogger(__name__)
 _METRIC_LOCK = threading.Lock()
 _HTTP_REQUESTS = defaultdict(int)
@@ -1951,7 +1952,10 @@ def qca_public(row):
         "author": row["author_name"], "referenceVesselDiameter": row["reference_vessel_diameter"],
         "minimumLumenDiameter": row["minimum_lumen_diameter"],
         "diameterStenosisPercent": row["diameter_stenosis_percent"], "unit": row["unit"],
-        "calibrationNote": row["calibration_note"], "calibrated": row["unit"] == "mm" and bool(row["calibration_note"].strip()),
+        "calibrationNote": row["calibration_note"],
+        "calibrationRecorded": row["unit"] == "mm" and bool(row["calibration_note"].strip()),
+        "calibrated": False,
+
         "source": row["source"], "status": row["status"], "comment": row["comment"],
         "reviewer": row["reviewer_name"] if "reviewer_name" in row.keys() else None,
         "reviewedAt": row["reviewed_at"] if "reviewed_at" in row.keys() else None,
@@ -2707,6 +2711,133 @@ def model_segmentation_gallery(
     if split not in {"all", "train", "val", "test"}:
         raise HTTPException(422, "Split must be all, train, val, or test.")
     return segmentation_gallery_samples(split, offset, limit)
+
+def load_segmentation_comparison_models():
+    global _SEGMENTATION_COMPARISON_MODELS
+    if _SEGMENTATION_COMPARISON_MODELS is not None:
+        return _SEGMENTATION_COMPARISON_MODELS
+    try:
+        import torch
+        from segmentation_models import UNet, UNetPlusPlus
+    except ImportError as exc:
+        raise HTTPException(503, "PyTorch is not installed in this API runtime; paired model inference is unavailable.") from exc
+    model_specs = (("U-Net", TRAINING_DIR / "models" / "u-net.pt", UNet),
+                   ("U-Net++", TRAINING_DIR / "models" / "u-netpp.pt", UNetPlusPlus))
+    models = {}
+    for name, checkpoint_path, constructor in model_specs:
+        if not checkpoint_path.is_file():
+            raise HTTPException(503, f"Required saved {name} checkpoint is missing: {checkpoint_path.name}")
+        try:
+            checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+            model = constructor(base=int(checkpoint.get("base_channels", 16 if name == "U-Net" else 12)))
+            model.load_state_dict(checkpoint["state_dict"])
+            model.eval()
+            models[name] = {"model": model, "size": int(checkpoint.get("size", 256)),
+                            "artifact": checkpoint_path.name,
+                            "checkpoint_mtime": datetime.fromtimestamp(checkpoint_path.stat().st_mtime, timezone.utc).isoformat()}
+        except Exception as exc:
+            logger.exception("Could not load paired segmentation checkpoint %s", checkpoint_path.name)
+            raise HTTPException(503, f"Could not load the saved {name} checkpoint: {exc}") from exc
+    _SEGMENTATION_COMPARISON_MODELS = (torch, models)
+    return _SEGMENTATION_COMPARISON_MODELS
+
+
+def _segmentation_probabilities(model_info, image_array):
+    import torch
+    from PIL import Image as PILImage
+    model = model_info["model"]
+    size = model_info["size"]
+    source = PILImage.fromarray(np.asarray(image_array, dtype=np.uint8)).resize((size, size), PILImage.Resampling.BILINEAR)
+    tensor = torch.from_numpy(np.asarray(source, dtype=np.float32)[None, None] / 255.0)
+    with torch.inference_mode():
+        small = torch.sigmoid(model(tensor))[0, 0].cpu().numpy()
+    resized = PILImage.fromarray(np.clip(small * 255.0, 0, 255).astype(np.uint8)).resize(
+        (image_array.shape[1], image_array.shape[0]), PILImage.Resampling.BILINEAR)
+    return np.asarray(resized, dtype=np.float32) / 255.0
+
+
+@app.get("/api/models/segmentation-ensemble/{case_id}")
+def segmentation_ensemble_comparison(case_id: str, user=Depends(clinical_user)):
+    """Read-only paired U-Net/U-Net++ inference on one real labeled manifest case."""
+    manifest_path = DATASET_DIR / "clinical_manifest.csv"
+    if not manifest_path.is_file():
+        raise HTTPException(503, "The labeled clinical manifest is unavailable; paired comparison cannot run.")
+    try:
+        import pandas as pd
+        from data_splits import stratified_split_labels
+        manifest = pd.read_csv(manifest_path)
+    except Exception as exc:
+        raise HTTPException(503, f"Could not read the labeled manifest: {exc}") from exc
+    matched = manifest[manifest["case_id"].astype(str) == case_id]
+    if matched.empty:
+        raise HTTPException(404, "Case is not part of the labeled image-mask manifest; paired scoring is unavailable.")
+    row = matched.iloc[0]
+    split = str(stratified_split_labels(manifest)[matched.index[0]])
+    if split != "test":
+        raise HTTPException(409, f"Paired model comparison is restricted to held-out test cases; this case is in the {split} split.")
+    image_name, mask_name = str(row["file_name"]), str(row["mask_file"])
+    image_path = (IMAGES_DIR / image_name).resolve()
+    mask_path = (DATASET_DIR / "masks" / mask_name).resolve()
+    if image_path.parent != IMAGES_DIR.resolve() or mask_path.parent != (DATASET_DIR / "masks").resolve() or not image_path.is_file() or not mask_path.is_file():
+        raise HTTPException(404, "The selected held-out image/reference-mask pair is not present on disk.")
+    from PIL import Image as PILImage
+    original = np.asarray(PILImage.open(image_path).convert("L"), dtype=np.uint8)
+    truth = np.asarray(PILImage.open(mask_path).convert("L").resize((original.shape[1], original.shape[0]), PILImage.Resampling.NEAREST)) >= 128
+    if original.size == 0 or truth.shape != original.shape or not truth.any():
+        raise HTTPException(422, "The selected scan does not have a usable paired reference mask.")
+    torch, models = load_segmentation_comparison_models()
+    started = time.perf_counter()
+    probability_maps = {name: _segmentation_probabilities(info, original) for name, info in models.items()}
+    ensemble_probability = np.mean(np.stack(list(probability_maps.values()), axis=0), axis=0)
+    metric_sources = {**probability_maps, "Probability mean ensemble": ensemble_probability}
+    predictions = {name: values >= 0.5 for name, values in metric_sources.items()}
+    metrics = {}
+    for name, predicted in predictions.items():
+        tp = int(np.logical_and(predicted, truth).sum())
+        fp = int(np.logical_and(predicted, ~truth).sum())
+        fn = int(np.logical_and(~predicted, truth).sum())
+        tn = int(np.logical_and(~predicted, ~truth).sum())
+        metrics[name] = {"dice": round(2 * tp / max(1, 2 * tp + fp + fn), 6),
+                         "iou": round(tp / max(1, tp + fp + fn), 6),
+                         "precision": round(tp / max(1, tp + fp), 6),
+                         "recall": round(tp / max(1, tp + fn), 6),
+                         "accuracy": round((tp + tn) / max(1, tp + tn + fp + fn), 6),
+                         "confusion": {"tp": tp, "fp": fp, "fn": fn, "tn": tn}}
+    names = list(probability_maps)
+    disagreement = predictions[names[0]] != predictions[names[1]]
+    disagreement_pixels = int(disagreement.sum())
+    disagreement_ratio = disagreement_pixels / max(1, disagreement.size)
+
+    def encode_image(array, mode="L"):
+        output = io.BytesIO()
+        PILImage.fromarray(np.asarray(array, dtype=np.uint8), mode=mode).save(output, format="PNG", optimize=True)
+        return "data:image/png;base64," + base64.b64encode(output.getvalue()).decode("ascii")
+
+    overlays = {}
+    for name, predicted in predictions.items():
+        if name == "Probability mean ensemble":
+            continue
+        color = np.stack([original, original, original], axis=-1).astype(np.float32) * 0.45
+        color[predicted & truth] += np.array([34, 197, 94]) * 0.55
+        color[predicted & ~truth] += np.array([239, 68, 68]) * 0.55
+        color[~predicted & truth] += np.array([59, 130, 246]) * 0.55
+        overlays[name] = encode_image(np.clip(color, 0, 255).astype(np.uint8), "RGB")
+    disagreement_image = np.zeros((*truth.shape, 3), dtype=np.uint8)
+    disagreement_image[disagreement] = (250, 204, 21)
+    return {"caseId": case_id, "split": split, "fileName": image_name, "modelSource": "loaded checkpoint files",
+            "models": {name: {"artifact": info["artifact"], "checkpointModifiedAt": info["checkpoint_mtime"]}
+                       for name, info in models.items()},
+            "metricsAgainstReference": metrics,
+            "meanProbabilityBaseline": "Exploratory thresholded mean of U-Net/U-Net++ probabilities; not trained or validated as a deployed ensemble.",
+            "disagreement": {"pixels": disagreement_pixels,
+                "totalPixels": int(disagreement.size), "fraction": round(disagreement_ratio, 6),
+                "visualization": encode_image(disagreement_image, "RGB"), "calibratedUncertainty": False},
+            "images": {"original": encode_image(original), "groundTruth": encode_image(truth.astype(np.uint8) * 255),
+                       "predictions": {name: encode_image(predicted.astype(np.uint8) * 255) for name, predicted in predictions.items()},
+                       "overlays": overlays},
+            "inferenceSeconds": round(time.perf_counter() - started, 4),
+            "notice": "U-Net and U-Net++ predictions are computed from the stored checkpoints for this selected held-out 2D sample. Mean-probability ensemble is an exploratory baseline, not a validated deployment. Disagreement is a model-difference map, not calibrated uncertainty or confidence. No model, database record, or checkpoint was modified."}
+
 
 @app.get("/api/model/roc-curve")
 def model_roc_curve(user=Depends(clinical_user)):

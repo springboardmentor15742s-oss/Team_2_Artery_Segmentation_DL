@@ -43,6 +43,7 @@ const ROUTE_TITLES = {
   '/patient-timeline': 'Patient Health Timeline',
   '/dicom-pacs': 'DICOM & PACS Readiness',
   '/model-monitoring': 'Model & System Monitoring',
+  '/model-uncertainty': 'Model Disagreement & Uncertainty',
 };
 
 export default function MainLayout() {
